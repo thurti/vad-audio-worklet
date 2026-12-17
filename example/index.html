@@ -7,7 +7,31 @@
   </head>
   <body>
     <script type="module">
-      let audio, source;
+      let audio, source, vadNode;
+
+      // sensitivity slider: higher sensitivity = lower threshold above noise floor
+      const sensitivity = document.querySelector("#sensitivity");
+      const sensitivityValue = document.querySelector("#sensitivity-value");
+
+      function thresholds() {
+        const marginDb = 20 - Number(sensitivity.value);
+        return { marginDb, strongMarginDb: marginDb + 4 };
+      }
+
+      function applySensitivity() {
+        const { marginDb, strongMarginDb } = thresholds();
+        const text = `${sensitivity.value}: speech from ${marginDb} dB above noise floor`;
+        sensitivityValue.textContent = text;
+        sensitivity.setAttribute("aria-valuetext", text);
+
+        if (vadNode) {
+          vadNode.parameters.get("marginDb").value = marginDb;
+          vadNode.parameters.get("strongMarginDb").value = strongMarginDb;
+        }
+      }
+
+      sensitivity.addEventListener("input", applySensitivity);
+      applySensitivity();
 
       // just for testing with fake stream from audio
       async function streamAudio() {
@@ -20,7 +44,7 @@
           ? audio.captureStream()
           : audio.mozCaptureStream();
 
-        vad(stream, 128, 44100);
+        vad(stream, 44100);
       }
 
       // get audio from microphone
@@ -34,7 +58,7 @@
             const sampleRate = stream
               .getAudioTracks()[0]
               .getSettings().sampleRate;
-            vad(stream, 128, sampleRate);
+            vad(stream, sampleRate);
           });
       }
 
@@ -44,7 +68,7 @@
         source?.disconnect();
       }
 
-      async function vad(stream, fftSize, sampleRate = 48000) {
+      async function vad(stream, sampleRate = 48000) {
         console.log("samplrate", sampleRate);
 
         // check if firefox, because firefox can't change sample rate
@@ -65,11 +89,9 @@
 
         const vad = new AudioWorkletNode(audioContext, "vad", {
           outputChannelCount: [1],
-          processorOptions: {
-            fftSize,
-            sampleRate,
-          },
+          parameterData: thresholds(),
         });
+        vadNode = vad;
         source.connect(vad);
         source.connect(audioContext.destination);
 
@@ -97,8 +119,10 @@
 
     <h1>VAD Audio Worklet</h1>
     <p>
-      Implementation of voice activity algorithm from
-      <em>Moattar, Mohammad & Homayoonpoor, Mahdi</em>.<br />
+      Voice activity detection based on the algorithm from
+      <em>Moattar, Mohammad & Homayoonpoor, Mahdi</em>, modified with a
+      loudness gate relative to an adaptive noise floor
+      (<a href="https://github.com/thurti/vad-audio-worklet#differences-to-the-paper">differences to the paper</a>).<br />
       <a href="https://github.com/thurti/vad-audio-worklet">Code on Github</a>
     </p>
     <p>
@@ -150,6 +174,24 @@
       >
         Silence
       </div>
+    </div>
+
+    <div style="margin: 1rem">
+      <label for="sensitivity"><strong>Sensitivity</strong></label>
+      <input
+        type="range"
+        id="sensitivity"
+        min="0"
+        max="17"
+        step="1"
+        value="14"
+        aria-describedby="sensitivity-hint"
+      />
+      <output id="sensitivity-value" for="sensitivity"></output>
+      <p id="sensitivity-hint" style="margin: 0.5rem 0 0">
+        Lower it if background noise or pauses between words are reported as
+        speech, raise it if quiet speech is missed.
+      </p>
     </div>
   </body>
 </html>

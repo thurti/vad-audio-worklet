@@ -2,12 +2,26 @@
 
 # VAD AudioWorklet
 
-AudioWorklet implementation of the vad algorithm from _Moattar, Mohammad & Homayoonpoor, Mahdi_ .
+Voice activity detection AudioWorklet, based on the algorithm from _Moattar, Mohammad & Homayoonpoor, Mahdi_. The algorithm is modified: the paper's energy feature is replaced by a loudness gate relative to an adaptive noise floor (see [Differences to the paper](#differences-to-the-paper)).
 
 [Example Mic/File](https://thurti.github.io/vad-audio-worklet/example/index.html)  
 [Full Example with Debug Data](https://thurti.github.io/vad-audio-worklet/example/index-full.html)
 
-> **Please Note:** This is not a full voice activity detection solution. This worklet only reports "state" changes from "silence" to "speech" and vice versa without any further processing (like smoothing). The algorithm is not state of the art either. In my tests it produced a lot of false positives, but was good enough for my use case. If you are looking for a more robust solution, have a look at https://github.com/ricky0123/vad.
+> **Please Note:** This is a lightweight, signal-based voice activity detection. The worklet only reports state changes from "silence" to "speech" and vice versa. It adapts to steady background noise (fan, room noise, residual noise of browser noise suppression) and to the input volume, but other sounds with a speech-like level and spectrum, especially **music** or other people talking in the background, are likely reported as speech. If you need reliable detection in such conditions, a model based VAD like https://github.com/ricky0123/vad is probably the better option.
+
+### Differences to the paper
+
+The paper marks a frame as speech if 2 of 3 features (energy, dominant frequency, spectral flatness) pass. In practice, frequency and spectral flatness alone often pass on quiet, tonal background noise, so silence was reported as speech. The paper's energy threshold (`40 * log10(Min_E)`) is also negligible compared to the frame energy.
+
+This implementation replaces the energy feature with a loudness gate relative to an adaptive noise floor. The noise floor is the lowest level within the last 3 seconds, after averaging the level over 150 ms (real background noise fluctuates too much from frame to frame to use the raw minimum). The level compared against it is averaged over 50 ms:
+
+- level ≥ noise floor + `strongMarginDb`: speech
+- level ≥ noise floor + `marginDb` and (frequency or spectral flatness feature passes): speech
+- otherwise: silence
+
+Detection is therefore independent of the input volume. Raise the `marginDb` / `strongMarginDb` AudioParams to make it less sensitive (e.g. short pauses between words are reported as silence more often), lower them to detect quieter speech in noise.
+
+The first 30 frames (300 ms) are used to calibrate the frequency and spectral flatness minimums and are assumed to be silence. If the background noise gets louder, it can take up to `noiseFloorWindowMs` until it is no longer reported as speech.
 
 ### Reference
 
@@ -46,10 +60,18 @@ await audioContext.audioWorklet.addModule("/src/vad-audio-worklet.js");
 const vad = new AudioWorkletNode(audioContext, "vad", {
   outputChannelCount: [1],
   processorOptions: {
-    sampleRate: audioContext.sampleRate, // sample rate of the audio input
-    fftSize: 128, // optional change fft size, default: 128
+    // all optional
+    fftSize: 1024, // default: frame size (10 ms) rounded up to a power of 2, e.g. 512 at 48 kHz. Smaller values are ignored.
+    noiseFloorWindowMs: 3000, // noise floor = quietest frame within this window
+    minNoiseFloorDb: -70, // lowest noise floor (dBFS) used for the gate, e.g. with browser noise suppression
+    minSpeechMs: 50, // ignore speech shorter than this, e.g. 100 to ignore clicks / keyboard (adds latency)
+    minSilenceMs: 100, // ignore silence shorter than this, e.g. pauses between words
   },
 });
+
+// optional: change sensitivity, also at runtime (initial values via `parameterData` option)
+vad.parameters.get("marginDb").value = 6; // dB above noise floor that counts as speech if frequency or spectral flatness agrees
+vad.parameters.get("strongMarginDb").value = 10; // dB above noise floor that always counts as speech
 
 // connect worklet to some audio source
 yourAudioSource.connect(vad);

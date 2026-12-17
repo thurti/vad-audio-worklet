@@ -7,7 +7,47 @@
   </head>
   <body>
     <script type="module">
-      let audio, source;
+      let audio, source, vadNode;
+
+      // sensitivity slider: higher sensitivity = lower threshold above noise floor
+      const sensitivity = document.querySelector("#sensitivity");
+      const sensitivityValue = document.querySelector("#sensitivity-value");
+
+      // spectral check range: dB above marginDb in which frequency or spectral flatness
+      // must agree, above it (strongMarginDb) loudness alone counts as speech
+      const spectralRange = document.querySelector("#spectral-range");
+      const spectralRangeValue = document.querySelector("#spectral-range-value");
+
+      function thresholds() {
+        const marginDb = 20 - Number(sensitivity.value);
+        return {
+          marginDb,
+          strongMarginDb: marginDb + Number(spectralRange.value),
+        };
+      }
+
+      function applySensitivity() {
+        const { marginDb, strongMarginDb } = thresholds();
+        const text = `${sensitivity.value}: speech from ${marginDb} dB above noise floor`;
+        sensitivityValue.textContent = text;
+        sensitivity.setAttribute("aria-valuetext", text);
+
+        const rangeText =
+          marginDb === strongMarginDb
+            ? "0 dB: loudness only, spectral checks ignored"
+            : `${spectralRange.value} dB: spectral check between ${marginDb} and ${strongMarginDb} dB, loudness only above`;
+        spectralRangeValue.textContent = rangeText;
+        spectralRange.setAttribute("aria-valuetext", rangeText);
+
+        if (vadNode) {
+          vadNode.parameters.get("marginDb").value = marginDb;
+          vadNode.parameters.get("strongMarginDb").value = strongMarginDb;
+        }
+      }
+
+      sensitivity.addEventListener("input", applySensitivity);
+      spectralRange.addEventListener("input", applySensitivity);
+      applySensitivity();
 
       async function streamAudio() {
         audio?.pause();
@@ -19,7 +59,7 @@
           ? audio.captureStream()
           : audio.mozCaptureStream();
 
-        vad(stream, 128, 44100);
+        vad(stream, 44100);
       }
 
       async function streamMic() {
@@ -32,7 +72,7 @@
             const sampleRate = stream
               .getAudioTracks()[0]
               .getSettings().sampleRate;
-            vad(stream, 128, sampleRate);
+            vad(stream, sampleRate);
           });
       }
 
@@ -42,7 +82,7 @@
         source?.disconnect();
       }
 
-      async function vad(stream, fftSize, sampleRate = 48000) {
+      async function vad(stream, sampleRate = 48000) {
         console.log("samplrate", sampleRate);
 
         // check if firefox, because it can't change sample rate
@@ -65,12 +105,12 @@
 
         const vad = new AudioWorkletNode(audioContext, "vad", {
           outputChannelCount: [1],
+          parameterData: thresholds(),
           processorOptions: {
-            fftSize,
-            sampleRate,
             debug: true,
           },
         });
+        vadNode = vad;
         source.connect(vad);
         source.connect(audioContext.destination);
 
@@ -125,11 +165,15 @@
             isSpeech = false;
           }
 
-          addDataPoint(count, data["plot"], signal, 100, isSpeech);
+          addDataPoint(count, data["plot"], signal, 500, isSpeech);
 
           addDataPoint(count, data["sfm"], sfm, 3, data["sfm_true"]);
           addDataPoint(count, data["f"], f, 0.05, data["f_true"]);
-          addDataPoint(count, data["e"], e, 2, data["e_true"]);
+          addDataPoint(count, data["e"] + 100, e, 2, data["e_true"]); // level in dBFS
+
+          // noise floor (red)
+          e.fillStyle = "red";
+          e.fillRect(count, (data["noiseFloor"] + 100) * 2, 1, 2);
 
           count++;
         };
@@ -142,8 +186,10 @@
 
     <h1>VAD Audio Worklet</h1>
     <p>
-      Implementation of voice activity algorithm from
-      <em>Moattar, Mohammad & Homayoonpoor, Mahdi</em>. <br />
+      Voice activity detection based on the algorithm from
+      <em>Moattar, Mohammad & Homayoonpoor, Mahdi</em>, modified with a
+      loudness gate relative to an adaptive noise floor
+      (<a href="https://github.com/thurti/vad-audio-worklet#differences-to-the-paper">differences to the paper</a>).<br />
       <a href="https://github.com/thurti/vad-audio-worklet">Code on Github</a>
     </p>
     <p>
@@ -197,6 +243,43 @@
       </div>
     </div>
 
+    <div style="margin: 1rem">
+      <label for="sensitivity"><strong>Sensitivity</strong></label>
+      <input
+        type="range"
+        id="sensitivity"
+        min="0"
+        max="17"
+        step="1"
+        value="14"
+        aria-describedby="sensitivity-hint"
+      />
+      <output id="sensitivity-value" for="sensitivity"></output>
+      <p id="sensitivity-hint" style="margin: 0.5rem 0 0">
+        Lower it if background noise or pauses between words are reported as
+        speech, raise it if quiet speech is missed.
+      </p>
+
+      <label for="spectral-range" style="display: inline-block; margin-top: 1rem">
+        <strong>Spectral check range</strong>
+      </label>
+      <input
+        type="range"
+        id="spectral-range"
+        min="0"
+        max="20"
+        step="1"
+        value="4"
+        aria-describedby="spectral-range-hint"
+      />
+      <output id="spectral-range-value" for="spectral-range"></output>
+      <p id="spectral-range-hint" style="margin: 0.5rem 0 0">
+        Frames slightly above the speech threshold only count as speech if the
+        frequency or spectral flatness check passes (see plots below). Louder
+        frames always count as speech. 0 = loudness only.
+      </p>
+    </div>
+
     <div style="max-width: 100%; overflow-y: scroll">
       <h4>Spectral Flatness</h4>
       <canvas
@@ -212,7 +295,7 @@
         width="10000"
         style="transform: scaleY(-1); border: 1px solid black"
       ></canvas>
-      <h4>Energy</h4>
+      <h4>Level (dBFS, red: noise floor)</h4>
       <canvas
         class="e"
         height="200"
